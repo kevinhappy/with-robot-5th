@@ -112,41 +112,26 @@ def _resolve_model_enum(model_name: ModelNames | str) -> ModelNames | str:
 
 
 def create_graph(config):
-    goal_llm = create_llm(
-        model_name=_resolve_model_enum(config.runner.goal_decomp_node.model_name),
-        prompt_cache_key=config.runner.goal_decomp_node.prompt_cache_key,
-    )
-    task_llm = create_llm(
+    # 목표 분해와 작업 분해를 한 노드(LLM 1회 호출)로 합쳐 지연을 줄인다.
+    # 이전 2단계 프롬프트(GOAL/TASK_DECOMP_NODE_PROMPT)는 prompts.py에 남아 있다.
+    llm = create_llm(
         model_name=_resolve_model_enum(config.runner.task_decomp_node.model_name),
         prompt_cache_key=config.runner.task_decomp_node.prompt_cache_key,
     )
-
-    goal_node = make_llm_node(
-        llm=goal_llm,
-        prompt_text=prompt_module.GOAL_DECOMP_NODE_PROMPT,
-        make_inputs=prompt_module.make_goal_decomp_node_inputs,
-        parser_output=prompt_module.GoalDecompNodeParser,
-        state_key="subgoals",
-        state_append=False,
-        node_name="GOAL_DECOMP_NODE",
-    )
-    task_node = make_llm_node(
-        llm=task_llm,
-        prompt_text=prompt_module.TASK_DECOMP_NODE_PROMPT,
-        make_inputs=prompt_module.make_task_decomp_node_inputs,
+    plan_node = make_llm_node(
+        llm=llm,
+        prompt_text=prompt_module.PLAN_NODE_PROMPT,
+        make_inputs=prompt_module.make_plan_node_inputs,
         parser_output=prompt_module.TaskDecompNodeParser,
         state_key="tasks",
         state_append=False,
-        node_name="TASK_DECOMP_NODE",
+        node_name="PLAN_NODE",
     )
 
     workflow = StateGraph(state_schema=StateSchema)
-    workflow.add_node("goal_decomp", goal_node)
-    workflow.add_node("task_decomp", task_node)
-
-    workflow.add_edge(START, "goal_decomp")
-    workflow.add_edge("goal_decomp", "task_decomp")
-    workflow.add_edge("task_decomp", END)
+    workflow.add_node("plan", plan_node)
+    workflow.add_edge(START, "plan")
+    workflow.add_edge("plan", END)
 
     graph = workflow.compile(checkpointer=None)
     return graph

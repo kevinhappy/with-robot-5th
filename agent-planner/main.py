@@ -111,6 +111,20 @@ def llm_command(request: dict):
 
         generated_code = json.dumps(results, ensure_ascii=False, indent=2)
 
+        # 실패한 단계가 있으면 UI가 "완료" 대신 오류를 표시하도록 status를 error로 돌려준다
+        failed = [r for r in results if r["result"] != "Ok"]
+        if failed:
+            first = failed[0]
+            return JSONResponse(
+                status_code=status.HTTP_200_OK,
+                content={
+                    "status": "error",
+                    "message": f"{first['skill']}({first['target']}) 단계 실패",
+                    "user_command": user_command,
+                    "generated_code": generated_code,
+                },
+            )
+
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content={

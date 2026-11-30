@@ -55,10 +55,10 @@ class RobotConfig:
     ]
 
     # Mobile PID controller gains
-    MOBILE_KP = np.array([2.00, 2.00, 1.50])
+    MOBILE_KP = np.array([3.00, 3.00, 2.00])  # 기존 [2.0, 2.0, 1.5]
     MOBILE_KI = np.array([0.30, 0.30, 0.01])
     MOBILE_I_LIMIT = np.array([0.60, 0.60, 0.02])
-    MOBILE_KD = np.array([1.00, 1.00, 0.50])
+    MOBILE_KD = np.array([1.50, 1.50, 0.70])  # 기존 [1.0, 1.0, 0.5]
 
     # Arm PID controller gains for position control (7 joints)
     ARM_KP = np.array([2.0, 2.0, 2.0, 2.0, 1.5, 1.0, 1.0])
@@ -97,6 +97,14 @@ class MujocoSimulator:
     def __init__(self, xml_path: str = "../model/robocasa/site.xml") -> None:
         """Initialize simulator with MuJoCo model and control indices."""
         self.model = mujoco.MjModel.from_xml_path(xml_path)
+        # 캐비닛/냉장고 문·손잡이는 몸체와 항상 맞닿아 있어 접촉 계산만 낭비한다(약 90개 접촉).
+        # 로봇이 문을 여는 작업이 없으므로 충돌을 꺼서 스텝 시간을 약 35% 줄인다.
+        # 문 열기 작업을 추가하면 이 블록을 제거할 것.
+        for g in range(self.model.ngeom):
+            body = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_BODY, self.model.geom_bodyid[g]) or ""
+            if "door" in body or "handle" in body:
+                self.model.geom_contype[g] = 0
+                self.model.geom_conaffinity[g] = 0
         self.data  = mujoco.MjData(self.model)
         self._mobile_target_position = RobotConfig.MOBILE_INIT_POSITION.copy()
         self._arm_target_joint = RobotConfig.ARM_INIT_POSITION.copy()
@@ -149,7 +157,7 @@ class MujocoSimulator:
         for i, (joint_id, actuator_id) in enumerate(zip(self.arm_joint_ids, self.arm_actuator_ids)):
             self.data.qpos[joint_id] = RobotConfig.ARM_INIT_POSITION[i]
             self.data.ctrl[actuator_id] = RobotConfig.ARM_INIT_POSITION[i]
-        
+
         # Initialize grid map
         self.grid_map = np.load("grid_map.npy")
 
@@ -160,6 +168,17 @@ class MujocoSimulator:
 
         # Compute forward kinematics
         mujoco.mj_forward(self.model, self.data)
+
+        # MOBILE_INIT_POSITION은 월드 좌표 목표인데, 위에서 관절값(qpos)으로 그대로 넣으면
+        # 베이스 관절 원점이 월드와 (0.79, -1.0)만큼 어긋나 있어 월드 (-0.21, 0)(아일랜드 칸)에 스폰된다.
+        # 그 상태로 대기하면 PID가 월드 (-1, 1)로 끌고 가다 아일랜드에 끼어 경로계획이 실패했다.
+        # 관절-월드 오프셋을 구해 실제로 월드 MOBILE_INIT_POSITION에 스폰되도록 보정한다.
+        qadr = [self.model.jnt_qposadr[j] for j in self.mobile_joint_ids]
+        offset = self.get_mobile_position()[:2] - self.data.qpos[qadr[:2]]
+        self.data.qpos[qadr[:2]] = RobotConfig.MOBILE_INIT_POSITION[:2] - offset
+        mujoco.mj_forward(self.model, self.data)
+        self._init_qpos = self.data.qpos.copy()  # 뷰어 리셋 시 복원용
+
 
     def _get_joint_dof_count(self, joint_id: int) -> int:
         joint_type = self.model.jnt_type[joint_id]
@@ -250,6 +269,15 @@ class MujocoSimulator:
         start_grid = self._world_to_grid(current_joint[:2], grid_size)  # Convert to grid coordinates
         goal_grid = self._world_to_grid(target_pos[:2], grid_size)
 
+        # 시작점이 (팽창된) 장애물 안이면 A*가 바로 실패한다.
+        # (뷰어 리셋으로 베이스가 기본 자세로 돌아가거나, 물체를 놓다가 장애물 쪽으로 밀린 경우)
+        # 목표점과 같은 방식으로 가장 가까운 자유 칸에서 출발하도록 보정한다. 첫 웨이포인트가 그 칸이 된다.
+        if inflated_map[start_grid[0], start_grid[1]] == 1:
+            adjusted_start = PathPlanner.find_nearest_axial_free_cell(start_grid, inflated_map)
+            if adjusted_start is None:
+                return None
+            start_grid = adjusted_start
+
         # Find the closest free cell to target in the INFLATED map
         # This ensures sufficient clearance at the final goal position
         # [4].목표 지점 유효성 검사: 만약 목적지가 벽 안이나 팽창된 위험 구역에 있다면,
@@ -315,6 +343,9 @@ class MujocoSimulator:
     # 단순히 "가라"는 명령 외에도, 로봇이 급격하게 회전하다가 경로를 이탈하는 것을 방지하거나, 중간 지점에서는 멈추지 않고 부드럽게 통과하는 등의 제어 노하우가
     def follow_mobile_path(self, path_world: List[np.ndarray], timeout_per_waypoint: float = 300.0, verbose: bool = False) -> bool:
         """Follow a path by sequentially moving to each waypoint."""
+        # plan_mobile_path가 경로를 못 찾으면 None을 주므로 TypeError 대신 실패로 반환
+        if not path_world:
+            return False
         if verbose:     # 상세내용 출력용 변수
             print(f"Following path with {len(path_world)} waypoints")
         
@@ -807,8 +838,25 @@ class MujocoSimulator:
             v.opt.frame = mujoco.mjtFrame.mjFRAME_NONE
             v.opt.label = mujoco.mjtLabel.mjLABEL_NONE
 
+            # 뷰어 렌더링(sync)을 매 물리 스텝(2ms)마다 하면 실시간 대비 0.07배로 느려진다.
+            # 화면 갱신은 60Hz면 충분하므로 그 간격으로만 sync 한다.
+            sync_interval = 1.0 / 60.0
+            last_sync = 0.0
+
             # Main loop
+            last_time = self.data.time
             while v.is_running():
+                if self.data.time < last_time:
+                    # 뷰어 리셋(Backspace)은 qpos0(아일랜드 안 자세)로 돌아가므로 보정된 초기 상태로 되돌리고
+                    # 남아 있는 이전 목표도 초기값으로 바꿔 로봇이 옛 목표로 돌진하지 않게 한다.
+                    self.data.qpos[:] = self._init_qpos
+                    self.data.qvel[:] = 0
+                    mujoco.mj_forward(self.model, self.data)
+                    self.set_mobile_target_position(RobotConfig.MOBILE_INIT_POSITION.copy())
+                    self.set_arm_target_joint(RobotConfig.ARM_INIT_POSITION.copy())
+                    self.set_target_gripper_width(RobotConfig.GRIPPER_INIT_WIDTH)
+                last_time = self.data.time
+
                 # mobile base control
                 mobile_control = self._compute_mobile_control()
                 self.data.ctrl[self.mobile_actuator_ids[0]] = mobile_control[0]
@@ -826,4 +874,8 @@ class MujocoSimulator:
                     self.data.ctrl[actuator_id] = gripper_control[i]
 
                 mujoco.mj_step(self.model, self.data)
-                v.sync()
+
+                now = time.perf_counter()
+                if now - last_sync >= sync_interval:
+                    v.sync()
+                    last_sync = now
