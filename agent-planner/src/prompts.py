@@ -223,3 +223,80 @@ class TaskDecompNodeParser(BaseModel):
         ...,
         description="A list of subgoals each decomposed into semantic tasks.",
     )
+
+
+def make_plan_node_inputs(state):
+    inputs = state.get("inputs", {})
+    return {
+        "skill_text": inputs.get("skill_text", ""),
+        "object_text": inputs.get("object_text", ""),
+        "user_query": state["user_queries"][-1],
+    }
+
+
+# 목표 분해 + 작업 분해를 한 번의 LLM 호출로 처리한다 (호출 1회 절약).
+PLAN_NODE_PROMPT = """
+# Role
+You are the planner of a mobile manipulator robot.
+In ONE pass, (1) decompose the user's command into independent high-level subgoals,
+and (2) convert each subgoal into an ordered sequence of skill-level tasks.
+
+# Subgoal Rules
+- Each subgoal must represent one independent, meaningful objective, faithful to the user query and in its order.
+- If the command involves sorting, grouping, matching or organizing objects by attributes (e.g. color),
+  apply attribute-based decomposition: extract attributes from object names (e.g. "object_red_0" is red)
+  and create one subgoal per attribute group, matching objects to bowls with the same attribute.
+
+# Task Rules
+- Use only the skills listed in <skill_text>, and only objects listed in <object_text>.
+- Ignore objects that are not relevant. Do not add steps beyond what the subgoal needs.
+- Each task has exactly a skill name and a target object.
+- To move an object: GoToObject(object) -> PickObject(object) -> GoToObject(destination) -> PlaceObject(destination).
+
+# Example
+<object_text>
+{{
+    "object_name": "object_red_0",
+    "object_name": "object_yellow_0",
+    "object_name": "object_yellow_1",
+    "object_name": "object_red_bowl_0",
+    "object_name": "object_yellow_bowl_7",
+}}
+</object_text>
+<user_query>
+Organize the objects to the bowls according to their colors
+</user_query>
+
+Output:
+{{"task_outputs": [
+    {{"subgoal": "Organize the red objects to the red bowls", "tasks": [
+        {{"skill": "GoToObject", "target": "object_red_0"}},
+        {{"skill": "PickObject", "target": "object_red_0"}},
+        {{"skill": "GoToObject", "target": "object_red_bowl_0"}},
+        {{"skill": "PlaceObject", "target": "object_red_bowl_0"}}]}},
+    {{"subgoal": "Organize the yellow objects to the yellow bowls", "tasks": [
+        {{"skill": "GoToObject", "target": "object_yellow_0"}},
+        {{"skill": "PickObject", "target": "object_yellow_0"}},
+        {{"skill": "GoToObject", "target": "object_yellow_bowl_7"}},
+        {{"skill": "PlaceObject", "target": "object_yellow_bowl_7"}},
+        {{"skill": "GoToObject", "target": "object_yellow_1"}},
+        {{"skill": "PickObject", "target": "object_yellow_1"}},
+        {{"skill": "GoToObject", "target": "object_yellow_bowl_7"}},
+        {{"skill": "PlaceObject", "target": "object_yellow_bowl_7"}}]}}
+]}}
+
+# Input
+<skill_text>
+{skill_text}
+</skill_text>
+<object_text>
+{object_text}
+</object_text>
+<user_query>
+{user_query}
+</user_query>
+
+# Output Format
+Return only the structured output following the JSON schema.
+{format_instructions}
+"""
