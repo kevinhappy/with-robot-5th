@@ -2,7 +2,7 @@
   "mcpServers": {
     "discord": {
       "command": "cmd",
-      "args": ["/c", "D:\\git\\with-robot-5th\\discord_bot.bat"]
+      "args": ["/c", "D:\\git\\kevin\\with-robot-5th\\discord_bot.bat"]
     }
   }
 }

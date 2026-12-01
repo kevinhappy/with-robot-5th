@@ -106,6 +106,11 @@ Start the server which provides a web UI and REST API:
 conda env create -f environment.yml
 conda activate robot
 
+# Or, without conda (Python 3.12 venv via uv; requirements.txt mirrors environment.yml pip deps)
+uv venv --python 3.12 .venv
+uv pip install --python .venv/Scripts/python.exe -r requirements.txt
+.venv\Scripts\activate
+
 # Set OPENAI_API_KEY (and optionally ELEVENLABS_API_KEY) in a .env file
 cp .env.example .env
 
